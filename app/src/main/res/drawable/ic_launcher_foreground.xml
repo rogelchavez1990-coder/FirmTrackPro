@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer radar ring -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#66FFFFFF"
+        android:strokeWidth="3.5"
+        android:strokeLineCap="round"
+        android:pathData="M30,54 A24,24 0 1,1 78,54 A24,24 0 1,1 30,54" />
+    <!-- Mid radar arc -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#CCFFFFFF"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:pathData="M38,54 A16,16 0 1,1 70,54" />
+    <!-- Device phone silhouette -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M46,38 L62,38 C64.2,38 66,39.8 66,42 L66,66 C66,68.2 64.2,70 62,70 L46,70 C43.8,70 42,68.2 42,66 L42,42 C42,39.8 43.8,38 46,38 Z" />
+    <!-- Update pulse dot inside screen -->
+    <path
+        android:fillColor="#0B8F74"
+        android:pathData="M54,48 A6,6 0 1,1 53.99,48 Z" />
+</vector>

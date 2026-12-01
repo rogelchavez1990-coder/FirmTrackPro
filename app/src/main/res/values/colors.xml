@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="emerald_primary">#0B8F74</color>
+    <color name="emerald_deep">#074E42</color>
+    <color name="surface_light">#F5F8F7</color>
+    <color name="splash_bg">#074E42</color>
+</resources>

@@ -12,8 +12,8 @@ android {
         applicationId = "com.firmtrack.pro"
         minSdk = 26
         targetSdk = 35
-        versionCode = 40115
-        versionName = "4.0.115"
+        versionCode = 40200
+        versionName = "4.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

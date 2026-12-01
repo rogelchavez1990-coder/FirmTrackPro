@@ -10,8 +10,10 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.firmtrack.pro.data.FirmwareRecord
 import com.firmtrack.pro.data.FirmwareRepository
+import com.firmtrack.pro.data.FotaCheckResult
 import com.firmtrack.pro.data.SamsungFotaClient
 import com.firmtrack.pro.data.ScanSession
+import com.firmtrack.pro.data.TrackedDevice
 import com.firmtrack.pro.data.UpdateKind
 import com.firmtrack.pro.data.UpdateStatus
 import java.util.UUID
@@ -38,7 +40,7 @@ class AutoScanWorker(
             if (!device.isEnabled) {
                 device
             } else {
-                val res = SamsungFotaClient.fetchLatestFirmware(device)
+                val res = SamsungFotaClient.fetchLatestFirmware(device.modelCode, device.csc)
                 if (!res.success) {
                     failed++
                     device.copy(
@@ -48,51 +50,16 @@ class AutoScanWorker(
                     )
                 } else {
                     completed++
-                    if (res.isNewComparedToPrevious) {
+                    val (updatedDev, isTrulyNew) = applyFotaResult(device, res, now)
+                    if (isTrulyNew) {
                         newUpdates++
                         if (settings.notificationsEnabled &&
-                            (!settings.notifyMajorOnly || res.updateKind == UpdateKind.MAJOR_ONE_UI)
+                            (!settings.notifyMajorOnly || updatedDev.updateKind == UpdateKind.MAJOR_ONE_UI)
                         ) {
-                            NotificationHelper.showOtaAlert(applicationContext, device, res.latestBuild)
+                            NotificationHelper.showOtaAlert(applicationContext, updatedDev, res.latestBuild)
                         }
-                        val newRecord = FirmwareRecord(
-                            id = UUID.randomUUID().toString(),
-                            buildNumber = res.latestBuild,
-                            fullVersion = res.fullVersion,
-                            androidVersion = res.androidVersion,
-                            oneUiVersion = res.oneUiVersion,
-                            patchDate = res.patchDate,
-                            updateKind = res.updateKind,
-                            detectedAtMillis = now,
-                            isLatest = true
-                        )
-                        device.copy(
-                            status = UpdateStatus.NEW_UPDATE,
-                            latestBuild = res.latestBuild,
-                            fullVersion = res.fullVersion,
-                            patchDate = res.patchDate,
-                            updateKind = res.updateKind,
-                            detectedAtMillis = now,
-                            lastCheckedAtMillis = now,
-                            newBadgeClearsAtMillis = now + 86_400_000L,
-                            errorMessage = null,
-                            history = listOf(newRecord) + device.history.map { it.copy(isLatest = false) }
-                        )
-                    } else {
-                        val clearedStatus = if (
-                            device.status == UpdateStatus.NEW_UPDATE &&
-                            (device.newBadgeClearsAtMillis ?: Long.MAX_VALUE) > now
-                        ) {
-                            UpdateStatus.NEW_UPDATE
-                        } else {
-                            UpdateStatus.UP_TO_DATE
-                        }
-                        device.copy(
-                            status = clearedStatus,
-                            lastCheckedAtMillis = now,
-                            errorMessage = null
-                        )
                     }
+                    updatedDev
                 }
             }
         }
@@ -112,8 +79,7 @@ class AutoScanWorker(
             extraDevicesCount = (enabledDevices.size - 1).coerceAtLeast(0),
             summaryNote = if (newUpdates > 0) "$newUpdates new OTA detected" else "Background auto-scan"
         )
-        val history = listOf(session) + repo.getHistorySnapshot()
-        repo.saveHistory(history)
+        repo.saveHistory(listOf(session) + repo.getHistorySnapshot())
         repo.saveSettings(
             settings.copy(
                 lastScanMillis = now,
@@ -126,6 +92,117 @@ class AutoScanWorker(
 
     companion object {
         private const val UNIQUE_WORK_NAME = "firmtrack_auto_scan_periodic"
+
+        /**
+         * Core baseline-safe firmware evaluation:
+         * - Never flags a remote device as NEW_UPDATE before its first FOTA baseline is verified.
+         * - For local devices with an actual `installedBuild`, flags NEW_UPDATE only if FOTA is strictly newer.
+         * - Populates real historical builds from Samsung's `<value>` tags when history is empty.
+         */
+        fun applyFotaResult(
+            device: TrackedDevice,
+            res: FotaCheckResult,
+            now: Long
+        ): Pair<TrackedDevice, Boolean> {
+            val isFirstVerification = !device.hasVerifiedBaseline
+
+            val isTrulyNew = if (isFirstVerification) {
+                if (device.isLocalDevice && device.installedBuild.isNotBlank()) {
+                    SamsungFotaClient.isNewerOrUpdatedBuild(device.installedBuild, res.latestBuild)
+                } else {
+                    false // First check establishes baseline -> Up to date!
+                }
+            } else {
+                device.latestBuild.isNotBlank() &&
+                    SamsungFotaClient.isNewerOrUpdatedBuild(device.latestBuild, res.latestBuild)
+            }
+
+            val updateKind = if (isTrulyNew) {
+                SamsungFotaClient.classifyUpdateKind(
+                    previousBuild = if (device.isLocalDevice && device.installedBuild.isNotBlank()) {
+                        device.installedBuild
+                    } else {
+                        device.latestBuild
+                    },
+                    newBuild = res.latestBuild
+                )
+            } else {
+                res.updateKind
+            }
+
+            val existingBuilds = device.history.map { it.buildNumber }.toSet()
+            val mergedHistory = buildList {
+                if (res.latestBuild !in existingBuilds) {
+                    add(
+                        FirmwareRecord(
+                            id = UUID.randomUUID().toString(),
+                            buildNumber = res.latestBuild,
+                            fullVersion = res.fullVersion,
+                            androidVersion = res.androidVersion,
+                            oneUiVersion = res.oneUiVersion,
+                            patchDate = res.patchDate,
+                            updateKind = updateKind,
+                            detectedAtMillis = now,
+                            isLatest = true
+                        )
+                    )
+                }
+                addAll(device.history.map {
+                    it.copy(isLatest = it.buildNumber.equals(res.latestBuild, ignoreCase = true))
+                })
+                if (isFirstVerification && res.historicalBuilds.isNotEmpty()) {
+                    res.historicalBuilds.forEach { fullHist ->
+                        val apHist = fullHist.split("/").firstOrNull()?.trim().orEmpty()
+                        if (apHist.isNotBlank() && apHist != res.latestBuild && apHist !in existingBuilds) {
+                            add(
+                                FirmwareRecord(
+                                    id = UUID.randomUUID().toString(),
+                                    buildNumber = apHist,
+                                    fullVersion = fullHist,
+                                    androidVersion = res.androidVersion,
+                                    oneUiVersion = res.oneUiVersion,
+                                    patchDate = SamsungFotaClient.inferPatchDateFromBuild(apHist),
+                                    updateKind = UpdateKind.SECURITY_PATCH,
+                                    detectedAtMillis = now,
+                                    isLatest = false
+                                )
+                            )
+                        }
+                    }
+                }
+            }.distinctBy { it.buildNumber }
+
+            val keepExistingNewBadge = !isTrulyNew &&
+                device.status == UpdateStatus.NEW_UPDATE &&
+                (device.newBadgeClearsAtMillis ?: 0L) > now &&
+                device.latestBuild.equals(res.latestBuild, ignoreCase = true)
+
+            val nextStatus = when {
+                isTrulyNew || keepExistingNewBadge -> UpdateStatus.NEW_UPDATE
+                else -> UpdateStatus.UP_TO_DATE
+            }
+
+            val updated = device.copy(
+                hasVerifiedBaseline = true,
+                status = nextStatus,
+                latestBuild = res.latestBuild,
+                fullVersion = res.fullVersion,
+                androidVersion = res.androidVersion,
+                oneUiVersion = res.oneUiVersion,
+                patchDate = res.patchDate,
+                updateKind = updateKind,
+                detectedAtMillis = if (isTrulyNew || isFirstVerification) now else device.detectedAtMillis,
+                lastCheckedAtMillis = now,
+                newBadgeClearsAtMillis = when {
+                    isTrulyNew -> now + 86_400_000L
+                    keepExistingNewBadge -> device.newBadgeClearsAtMillis
+                    else -> null
+                },
+                errorMessage = null,
+                history = mergedHistory
+            )
+            return updated to isTrulyNew
+        }
 
         fun schedule(context: Context, enabled: Boolean, intervalMinutes: Int) {
             val wm = WorkManager.getInstance(context)

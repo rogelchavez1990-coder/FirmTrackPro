@@ -185,7 +185,7 @@ fun SettingsScreen(
             SettingsRowCard(
                 icon = Icons.Rounded.Info,
                 title = "About & Privacy",
-                subtitle = "v4.0.115 • Privacy policy",
+                subtitle = "v4.1.0 • Privacy policy",
                 onClick = { showAboutDialog = true }
             )
         }
@@ -391,7 +391,7 @@ fun SettingsScreen(
                 ) {
                     Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Simulate Major One UI OTA Capture", fontWeight = FontWeight.Bold)
+                    Text("Simulate One UI 8.5 OTA Capture", fontWeight = FontWeight.Bold)
                 }
 
                 OutlinedButton(
@@ -469,7 +469,7 @@ fun SettingsScreen(
     if (showAboutDialog) {
         AlertDialog(
             onDismissRequest = { showAboutDialog = false },
-            title = { Text("FirmTrack Pro v4.0.115") },
+            title = { Text("FirmTrack Pro v4.1.0") },
             text = {
                 Text(
                     "Built with Jetpack Compose Material 3, Shared Element Transitions, " +

@@ -11,12 +11,12 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -65,7 +64,7 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 /**
- * Interactive card with realistic physical spring compression & subtle elevation shift on press.
+ * Interactive card with physical spring compression & elevation feedback on press.
  */
 @Composable
 fun SpringBouncyCard(
@@ -141,8 +140,9 @@ fun StaggeredSlideIn(
 }
 
 /**
- * High-impact Floating Glassmorphic Pill Navigation Dock with spring-morphing active capsule
- * and glowing center Radar Quick-Scan trigger.
+ * Floating Glassmorphic Pill Navigation Dock.
+ * Tap center Radar orb -> Instant FOTA scan.
+ * Long-press center Radar orb -> Opens Magnetic Radial Command Menu.
  */
 @Composable
 fun FloatingGlassNavigationDock(
@@ -152,21 +152,14 @@ fun FloatingGlassNavigationDock(
     hapticsEnabled: Boolean,
     onSelect: (AppDestination) -> Unit,
     onQuickScan: () -> Unit,
+    onOpenRadialMenu: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
     val isDark = MaterialTheme.colorScheme.background.red < 0.2f
 
-    val dockSurface = if (isDark) {
-        Color(0xE611211E)
-    } else {
-        Color(0xEBFFFFFF)
-    }
-    val dockBorder = if (isDark) {
-        Color(0x4034D399)
-    } else {
-        Color(0x55A7E4D1)
-    }
+    val dockSurface = if (isDark) Color(0xE611211E) else Color(0xEBFFFFFF)
+    val dockBorder = if (isDark) Color(0x4534D399) else Color(0x5CA7E4D1)
 
     Box(
         modifier = modifier
@@ -216,37 +209,43 @@ fun FloatingGlassNavigationDock(
                     }
                 )
 
-                // Center Glowing Radar Quick-Scan Orb
+                // Center Glowing Radar Quick-Scan Orb (Tap = Scan, Long-Press = Radial Menu)
                 val scanScale by animateFloatAsState(
-                    targetValue = if (isScanning) 1.08f else 1f,
+                    targetValue = if (isScanning) 1.1f else 1f,
                     animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
                     label = "orb_scale"
                 )
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(50.dp)
                         .graphicsLayer {
                             scaleX = scanScale
                             scaleY = scanScale
                         }
-                        .shadow(8.dp, CircleShape, spotColor = EmeraldBright)
+                        .shadow(10.dp, CircleShape, spotColor = EmeraldBright)
                         .clip(CircleShape)
                         .background(
                             Brush.linearGradient(
                                 colors = listOf(EmeraldBright, EmeraldPrimary)
                             )
                         )
-                        .clickable {
-                            if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onQuickScan()
-                        },
+                        .combinedClickable(
+                            onClick = {
+                                if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onQuickScan()
+                            },
+                            onLongClick = {
+                                if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onOpenRadialMenu()
+                            }
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Radar,
-                        contentDescription = "Quick Scan",
+                        contentDescription = "Quick Scan or Hold for Radial Menu",
                         tint = Color.White,
-                        modifier = Modifier.size(24.dp)
+                        modifier = Modifier.size(25.dp)
                     )
                 }
 
@@ -352,10 +351,10 @@ fun OtaCelebrationParticles(
     val progress = remember(triggerKey) { Animatable(0f) }
     val particles = remember(triggerKey) {
         val rng = Random(triggerKey * 919)
-        List(36) {
+        List(38) {
             Triple(
-                rng.nextFloat() * 6.2831f, // angle
-                160f + rng.nextFloat() * 440f, // distance
+                rng.nextFloat() * 6.2831f,
+                160f + rng.nextFloat() * 440f,
                 listOf(
                     Color(0xFF10B981),
                     Color(0xFF0B8F74),

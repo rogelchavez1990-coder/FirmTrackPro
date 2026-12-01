@@ -46,6 +46,8 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -101,7 +103,8 @@ fun DeviceDetailScreen(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     onRefresh: () -> Unit,
-    onCopiedBuild: (String) -> Unit
+    onCopiedBuild: (String) -> Unit,
+    onMarkUpToDate: () -> Unit
 ) {
     val context = LocalContext.current
     var fullVersionExpanded by remember { mutableStateOf(false) }
@@ -184,8 +187,10 @@ fun DeviceDetailScreen(
                     ) {
                         DeviceHardwareIcon(
                             category = device.category,
+                            modelCode = device.modelCode,
+                            iconStyle = device.iconStyle,
                             highlighted = device.status == UpdateStatus.NEW_UPDATE,
-                            size = 64.dp
+                            size = 66.dp
                         )
                         Spacer(modifier = Modifier.width(16.dp))
                         Column {
@@ -258,7 +263,7 @@ fun DeviceDetailScreen(
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = device.latestBuild,
+                                    text = device.latestBuild.ifBlank { "Not verified yet" },
                                     fontFamily = FontFamily.Monospace,
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 21.sp,
@@ -312,21 +317,25 @@ fun DeviceDetailScreen(
                             )
                         }
 
-                        DetailMetadataPill(
-                            icon = Icons.Rounded.Android,
-                            text = device.androidVersion,
-                            bg = SecurityChipBg,
-                            border = EmeraldBorderGlow,
-                            fg = SecurityChipText
-                        )
+                        if (device.androidVersion.isNotBlank()) {
+                            DetailMetadataPill(
+                                icon = Icons.Rounded.Android,
+                                text = device.androidVersion,
+                                bg = SecurityChipBg,
+                                border = EmeraldBorderGlow,
+                                fg = SecurityChipText
+                            )
+                        }
 
-                        DetailMetadataPill(
-                            icon = Icons.Rounded.CalendarToday,
-                            text = device.patchDate,
-                            bg = MaterialTheme.colorScheme.surfaceVariant,
-                            border = MaterialTheme.colorScheme.outline,
-                            fg = MaterialTheme.colorScheme.onSurface
-                        )
+                        if (device.patchDate.isNotBlank()) {
+                            DetailMetadataPill(
+                                icon = Icons.Rounded.CalendarToday,
+                                text = device.patchDate,
+                                bg = MaterialTheme.colorScheme.surfaceVariant,
+                                border = MaterialTheme.colorScheme.outline,
+                                fg = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(18.dp))
@@ -357,6 +366,35 @@ fun DeviceDetailScreen(
                                 text = if (isScanning) "Scanning..." else dateFmt.format(Date(device.lastCheckedAtMillis)),
                                 style = MaterialTheme.typography.bodyLarge.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
                                 color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+
+                    if (isNew) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Button(
+                            onClick = onMarkUpToDate,
+                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Mark Build as Installed / Up to Date", fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    device.errorMessage?.takeIf { it.isNotBlank() }?.let { err ->
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = ErrorSoftBg,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = err,
+                                color = ErrorCoralText,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(10.dp)
                             )
                         }
                     }

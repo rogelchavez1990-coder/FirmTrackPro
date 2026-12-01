@@ -8,7 +8,22 @@ enum class DeviceCategory(val label: String) {
     TABLET("Tablet")
 }
 
+enum class SamsungIconStyle(val displayName: String, val category: DeviceCategory) {
+    S_ULTRA_TITANIUM("Galaxy S Ultra (Titanium)", DeviceCategory.PHONE),
+    S_FLAGSHIP_FLOATING("Galaxy S / S+ / FE", DeviceCategory.PHONE),
+    A_SERIES_PILL_ISLAND("Galaxy A36 / A56 (Pill Camera)", DeviceCategory.PHONE),
+    A_SERIES_TRIPLE_RINGS("Galaxy A34 / A54 / A35 / A55", DeviceCategory.PHONE),
+    F_M_SERIES_DUAL_CAM("Galaxy F / M Series", DeviceCategory.PHONE),
+    Z_FOLD_UNFOLDED("Galaxy Z Fold", DeviceCategory.FOLDABLE),
+    Z_FLIP_FLEX_WINDOW("Galaxy Z Flip", DeviceCategory.FOLDABLE),
+    TAB_S_ULTRA("Galaxy Tab S", DeviceCategory.TABLET),
+    WATCH_ULTRA("Galaxy Watch Ultra", DeviceCategory.WATCH),
+    WATCH_CLASSIC("Galaxy Watch", DeviceCategory.WATCH),
+    BUDS_PRO_BLADE("Galaxy Buds 3 / 4 Pro", DeviceCategory.BUDS)
+}
+
 enum class UpdateStatus {
+    PENDING,
     UP_TO_DATE,
     NEW_UPDATE,
     FAILED
@@ -44,16 +59,20 @@ data class TrackedDevice(
     val modelCode: String,
     val csc: String,
     val category: DeviceCategory,
+    val iconStyle: SamsungIconStyle = SamsungIconStyle.A_SERIES_TRIPLE_RINGS,
+    val isLocalDevice: Boolean = false,
     val isEnabled: Boolean = true,
-    val status: UpdateStatus = UpdateStatus.UP_TO_DATE,
-    val latestBuild: String,
-    val fullVersion: String,
-    val androidVersion: String,
-    val oneUiVersion: String,
-    val patchDate: String,
+    val hasVerifiedBaseline: Boolean = false,
+    val installedBuild: String = "",
+    val status: UpdateStatus = UpdateStatus.PENDING,
+    val latestBuild: String = "",
+    val fullVersion: String = "",
+    val androidVersion: String = "",
+    val oneUiVersion: String = "",
+    val patchDate: String = "",
     val updateKind: UpdateKind = UpdateKind.SECURITY_PATCH,
-    val detectedAtMillis: Long,
-    val lastCheckedAtMillis: Long,
+    val detectedAtMillis: Long = System.currentTimeMillis(),
+    val lastCheckedAtMillis: Long = 0L,
     val newBadgeClearsAtMillis: Long? = null,
     val errorMessage: String? = null,
     val history: List<FirmwareRecord> = emptyList()

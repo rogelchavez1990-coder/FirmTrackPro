@@ -6,11 +6,15 @@ import androidx.lifecycle.viewModelScope
 import com.firmtrack.pro.data.AppDestination
 import com.firmtrack.pro.data.AppSettings
 import com.firmtrack.pro.data.DeviceCategory
+import com.firmtrack.pro.data.DeviceInspector
 import com.firmtrack.pro.data.FirmwareRecord
 import com.firmtrack.pro.data.FirmwareRepository
 import com.firmtrack.pro.data.HistoryFilter
 import com.firmtrack.pro.data.HomeFilter
+import com.firmtrack.pro.data.LocalDeviceDiagnostics
 import com.firmtrack.pro.data.SamsungFotaClient
+import com.firmtrack.pro.data.SamsungIconStyle
+import com.firmtrack.pro.data.SamsungModelCatalog
 import com.firmtrack.pro.data.ScanSession
 import com.firmtrack.pro.data.ThemeMode
 import com.firmtrack.pro.data.TrackedDevice
@@ -37,7 +41,22 @@ data class FirmTrackUiState(
     val historyFilter: HistoryFilter = HistoryFilter.ALL,
     val isScanning: Boolean = false,
     val bannerMessage: String? = null,
-    val celebrationTick: Int = 0
+    val celebrationTick: Int = 0,
+    val scanWaveTick: Int = 0
+)
+
+private data class NavSlice(
+    val destination: AppDestination,
+    val selectedDeviceId: String?,
+    val homeFilter: HomeFilter,
+    val historyFilter: HistoryFilter
+)
+
+private data class FxSlice(
+    val isScanning: Boolean,
+    val bannerMessage: String?,
+    val celebrationTick: Int,
+    val scanWaveTick: Int
 )
 
 class FirmTrackViewModel(application: Application) : AndroidViewModel(application) {
@@ -51,31 +70,45 @@ class FirmTrackViewModel(application: Application) : AndroidViewModel(applicatio
     private val _isScanning = MutableStateFlow(false)
     private val _bannerMessage = MutableStateFlow<String?>(null)
     private val _celebrationTick = MutableStateFlow(0)
+    private val _scanWaveTick = MutableStateFlow(0)
+
+    private val navSlice = combine(
+        _destination,
+        _selectedDeviceId,
+        _homeFilter,
+        _historyFilter
+    ) { dest, devId, hFilter, histFilter ->
+        NavSlice(dest, devId, hFilter, histFilter)
+    }
+
+    private val fxSlice = combine(
+        _isScanning,
+        _bannerMessage,
+        _celebrationTick,
+        _scanWaveTick
+    ) { scanning, banner, celeb, wave ->
+        FxSlice(scanning, banner, celeb, wave)
+    }
 
     val uiState: StateFlow<FirmTrackUiState> = combine(
         repository.devicesFlow,
         repository.historyFlow,
         repository.settingsFlow,
-        _destination,
-        _selectedDeviceId,
-        _homeFilter,
-        _historyFilter,
-        _isScanning,
-        _bannerMessage,
-        _celebrationTick
-    ) { values ->
-        @Suppress("UNCHECKED_CAST")
+        navSlice,
+        fxSlice
+    ) { devices, history, settings, nav, fx ->
         FirmTrackUiState(
-            devices = values[0] as List<TrackedDevice>,
-            history = values[1] as List<ScanSession>,
-            settings = values[2] as AppSettings,
-            currentDestination = values[3] as AppDestination,
-            selectedDeviceId = values[4] as String?,
-            homeFilter = values[5] as HomeFilter,
-            historyFilter = values[6] as HistoryFilter,
-            isScanning = values[7] as Boolean,
-            bannerMessage = values[8] as String?,
-            celebrationTick = values[9] as Int
+            currentDestination = nav.destination,
+            selectedDeviceId = nav.selectedDeviceId,
+            devices = devices,
+            history = history,
+            settings = settings,
+            homeFilter = nav.homeFilter,
+            historyFilter = nav.historyFilter,
+            isScanning = fx.isScanning,
+            bannerMessage = fx.bannerMessage,
+            celebrationTick = fx.celebrationTick,
+            scanWaveTick = fx.scanWaveTick
         )
     }.stateIn(
         scope = viewModelScope,
@@ -104,10 +137,6 @@ class FirmTrackViewModel(application: Application) : AndroidViewModel(applicatio
         _historyFilter.value = filter
     }
 
-    fun clearBanner() {
-        _bannerMessage.value = null
-    }
-
     private fun postBanner(msg: String) {
         viewModelScope.launch {
             _bannerMessage.value = msg
@@ -118,9 +147,72 @@ class FirmTrackViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun detectAndTrackCurrentPhone(customDiag: LocalDeviceDiagnostics? = null) {
+        viewModelScope.launch {
+            val diag = customDiag ?: DeviceInspector.inspect(getApplication())
+            val safeCsc = if (diag.cscCode.length == 3 && !diag.cscCode.contains("?")) diag.cscCode else "TPA"
+            val list = repository.getDevicesSnapshot()
+            val now = System.currentTimeMillis()
+            val existing = list.find {
+                it.isLocalDevice || (it.modelCode.equals(diag.modelCode, ignoreCase = true) &&
+                    it.csc.equals(safeCsc, ignoreCase = true))
+            }
+
+            if (existing != null) {
+                val updated = list.map { d ->
+                    if (d.id == existing.id) {
+                        d.copy(
+                            name = diag.marketingName,
+                            modelCode = diag.modelCode,
+                            csc = safeCsc,
+                            category = diag.detectedCategory,
+                            iconStyle = diag.iconStyle,
+                            isLocalDevice = true,
+                            isEnabled = true,
+                            installedBuild = diag.pdaBuild,
+                            androidVersion = diag.androidVersion,
+                            oneUiVersion = diag.oneUiVersion
+                        )
+                    } else d
+                }
+                repository.saveDevices(updated)
+                postBanner("Synced ${diag.modelCode} ($safeCsc)")
+                scanSingleDevice(existing.id)
+            } else {
+                val newId = "dev_this_phone_${UUID.randomUUID().toString().take(6)}"
+                val created = TrackedDevice(
+                    id = newId,
+                    name = diag.marketingName,
+                    modelCode = diag.modelCode,
+                    csc = safeCsc,
+                    category = diag.detectedCategory,
+                    iconStyle = diag.iconStyle,
+                    isLocalDevice = true,
+                    isEnabled = true,
+                    hasVerifiedBaseline = false,
+                    installedBuild = diag.pdaBuild,
+                    status = UpdateStatus.PENDING,
+                    latestBuild = diag.pdaBuild,
+                    fullVersion = diag.pdaBuild,
+                    androidVersion = diag.androidVersion,
+                    oneUiVersion = diag.oneUiVersion,
+                    patchDate = "Patch ${diag.securityPatch}",
+                    detectedAtMillis = now,
+                    lastCheckedAtMillis = 0L,
+                    history = emptyList()
+                )
+                repository.saveDevices(listOf(created) + list)
+                _destination.value = AppDestination.HOME
+                postBanner("Added ${diag.marketingName} (${diag.modelCode} • $safeCsc)")
+                scanSingleDevice(newId)
+            }
+        }
+    }
+
     fun scanAllEnabledDevices() {
         if (_isScanning.value) return
         viewModelScope.launch {
+            _scanWaveTick.value += 1
             _isScanning.value = true
             val currentDevices = repository.getDevicesSnapshot()
             val enabled = currentDevices.filter { it.isEnabled }
@@ -130,12 +222,10 @@ class FirmTrackViewModel(application: Application) : AndroidViewModel(applicatio
                 return@launch
             }
 
-            // Short visual polish so radar sweep is perceptible even on ultra-fast Wi-Fi
-            delay(650)
-
             val now = System.currentTimeMillis()
             var completed = 0
             var newFound = 0
+            var baselinesSet = 0
             var failed = 0
             val settings = repository.getSettingsSnapshot()
 
@@ -143,7 +233,8 @@ class FirmTrackViewModel(application: Application) : AndroidViewModel(applicatio
                 if (!device.isEnabled) {
                     device
                 } else {
-                    val result = SamsungFotaClient.fetchLatestFirmware(device)
+                    val wasUnverified = !device.hasVerifiedBaseline
+                    val result = SamsungFotaClient.fetchLatestFirmware(device.modelCode, device.csc)
                     if (!result.success) {
                         failed++
                         device.copy(
@@ -153,44 +244,16 @@ class FirmTrackViewModel(application: Application) : AndroidViewModel(applicatio
                         )
                     } else {
                         completed++
-                        if (result.isNewComparedToPrevious) {
+                        val (nextDev, isTrulyNew) = AutoScanWorker.applyFotaResult(device, result, now)
+                        if (isTrulyNew) {
                             newFound++
                             if (settings.notificationsEnabled) {
-                                NotificationHelper.showOtaAlert(
-                                    getApplication(),
-                                    device.copy(updateKind = result.updateKind),
-                                    result.latestBuild
-                                )
+                                NotificationHelper.showOtaAlert(getApplication(), nextDev, result.latestBuild)
                             }
-                            val rec = FirmwareRecord(
-                                id = UUID.randomUUID().toString(),
-                                buildNumber = result.latestBuild,
-                                fullVersion = result.fullVersion,
-                                androidVersion = result.androidVersion,
-                                oneUiVersion = result.oneUiVersion,
-                                patchDate = result.patchDate,
-                                updateKind = result.updateKind,
-                                detectedAtMillis = now,
-                                isLatest = true
-                            )
-                            device.copy(
-                                status = UpdateStatus.NEW_UPDATE,
-                                latestBuild = result.latestBuild,
-                                fullVersion = result.fullVersion,
-                                patchDate = result.patchDate,
-                                updateKind = result.updateKind,
-                                detectedAtMillis = now,
-                                lastCheckedAtMillis = now,
-                                newBadgeClearsAtMillis = now + 86_400_000L,
-                                errorMessage = null,
-                                history = listOf(rec) + device.history.map { it.copy(isLatest = false) }
-                            )
-                        } else {
-                            device.copy(
-                                lastCheckedAtMillis = now,
-                                errorMessage = null
-                            )
+                        } else if (wasUnverified) {
+                            baselinesSet++
                         }
+                        nextDev
                     }
                 }
             }
@@ -208,7 +271,12 @@ class FirmTrackViewModel(application: Application) : AndroidViewModel(applicatio
                 leadModel = lead.modelCode,
                 leadCsc = lead.csc,
                 extraDevicesCount = (enabled.size - 1).coerceAtLeast(0),
-                summaryNote = if (newFound > 0) "$newFound new OTA captured" else "Manual scan completed"
+                summaryNote = when {
+                    newFound > 0 -> "$newFound new OTA captured"
+                    baselinesSet > 0 -> "Baseline verified for $baselinesSet device(s)"
+                    failed > 0 -> "$failed failed FOTA query"
+                    else -> "Manual scan completed"
+                }
             )
             repository.saveHistory(listOf(session) + repository.getHistorySnapshot())
             repository.saveSettings(
@@ -219,13 +287,20 @@ class FirmTrackViewModel(application: Application) : AndroidViewModel(applicatio
             )
 
             _isScanning.value = false
-            if (newFound > 0) {
-                _celebrationTick.value += 1
-                postBanner("New firmware captured for $newFound device(s)!")
-            } else if (failed > 0) {
-                postBanner("Scan finished: $completed OK, $failed failed")
-            } else {
-                postBanner("All ${enabled.size} devices checked & up to date")
+            when {
+                newFound > 0 -> {
+                    _celebrationTick.value += 1
+                    postBanner("New OTA available for $newFound device(s)!")
+                }
+                baselinesSet > 0 && failed == 0 -> {
+                    postBanner("Initial baseline verified ($completed up to date)")
+                }
+                failed > 0 -> {
+                    postBanner("Scan done: $completed OK, $failed failed (check model/CSC)")
+                }
+                else -> {
+                    postBanner("All $completed device(s) up to date")
+                }
             }
         }
     }
@@ -233,8 +308,8 @@ class FirmTrackViewModel(application: Application) : AndroidViewModel(applicatio
     fun scanSingleDevice(deviceId: String) {
         if (_isScanning.value) return
         viewModelScope.launch {
+            _scanWaveTick.value += 1
             _isScanning.value = true
-            delay(500)
             val now = System.currentTimeMillis()
             val list = repository.getDevicesSnapshot()
             val target = list.find { it.id == deviceId }
@@ -242,83 +317,84 @@ class FirmTrackViewModel(application: Application) : AndroidViewModel(applicatio
                 _isScanning.value = false
                 return@launch
             }
-            val result = SamsungFotaClient.fetchLatestFirmware(target)
+            val wasUnverified = !target.hasVerifiedBaseline
+            val result = SamsungFotaClient.fetchLatestFirmware(target.modelCode, target.csc)
+            var foundNew = false
             val updatedList = list.map { d ->
                 if (d.id != deviceId) d
                 else if (!result.success) {
                     d.copy(status = UpdateStatus.FAILED, lastCheckedAtMillis = now, errorMessage = result.errorMessage)
-                } else if (result.isNewComparedToPrevious) {
-                    val rec = FirmwareRecord(
-                        id = UUID.randomUUID().toString(),
-                        buildNumber = result.latestBuild,
-                        fullVersion = result.fullVersion,
-                        androidVersion = result.androidVersion,
-                        oneUiVersion = result.oneUiVersion,
-                        patchDate = result.patchDate,
-                        updateKind = result.updateKind,
-                        detectedAtMillis = now,
-                        isLatest = true
-                    )
-                    _celebrationTick.value += 1
-                    NotificationHelper.showOtaAlert(getApplication(), d, result.latestBuild)
-                    d.copy(
-                        status = UpdateStatus.NEW_UPDATE,
-                        latestBuild = result.latestBuild,
-                        fullVersion = result.fullVersion,
-                        patchDate = result.patchDate,
-                        updateKind = result.updateKind,
-                        detectedAtMillis = now,
-                        lastCheckedAtMillis = now,
-                        newBadgeClearsAtMillis = now + 86_400_000L,
-                        errorMessage = null,
-                        history = listOf(rec) + d.history.map { it.copy(isLatest = false) }
-                    )
                 } else {
-                    d.copy(lastCheckedAtMillis = now, errorMessage = null)
+                    val (nextDev, isNew) = AutoScanWorker.applyFotaResult(d, result, now)
+                    foundNew = isNew
+                    if (isNew) {
+                        _celebrationTick.value += 1
+                        NotificationHelper.showOtaAlert(getApplication(), nextDev, result.latestBuild)
+                    }
+                    nextDev
                 }
             }
             repository.saveDevices(updatedList)
             _isScanning.value = false
-            postBanner(if (result.success) "${target.name} checked" else "Check failed: ${result.errorMessage}")
+            postBanner(
+                when {
+                    !result.success -> result.errorMessage ?: "FOTA check failed"
+                    foundNew -> "New OTA found: ${result.latestBuild}"
+                    wasUnverified -> "Baseline verified: ${result.latestBuild}"
+                    else -> "${target.name} is up to date"
+                }
+            )
         }
     }
 
-    /**
-     * Lets the user immediately preview a live Major One UI / Security OTA detection,
-     * particle celebration, emerald glowing card, and lock-screen notification.
-     */
+    fun markDeviceUpToDate(deviceId: String) {
+        viewModelScope.launch {
+            val list = repository.getDevicesSnapshot()
+            repository.saveDevices(
+                list.map { d ->
+                    if (d.id == deviceId) {
+                        d.copy(
+                            status = UpdateStatus.UP_TO_DATE,
+                            installedBuild = d.latestBuild,
+                            newBadgeClearsAtMillis = null
+                        )
+                    } else d
+                }
+            )
+            postBanner("Marked as installed / up to date")
+        }
+    }
+
     fun simulateLiveOtaCapture(majorUpdate: Boolean = true) {
         viewModelScope.launch {
             val now = System.currentTimeMillis()
             val list = repository.getDevicesSnapshot()
             val target = list.firstOrNull { it.isEnabled } ?: list.firstOrNull() ?: return@launch
 
-            val nextBuild = if (majorUpdate) {
-                "${target.modelCode.removePrefix("SM-")}XXUAGZL1"
-            } else {
-                "${target.modelCode.removePrefix("SM-")}XXS7BZM2"
-            }
-            val fullVer = "$nextBuild/${target.modelCode.removePrefix("SM-")}OXM7BZM2/$nextBuild"
+            val prefix = target.modelCode.removePrefix("SM-")
+            val nextBuild = if (majorUpdate) "${prefix}XXU8EZL1" else "${prefix}XXS8EZL2"
+            val fullVer = "$nextBuild/${prefix}OXM8EZL1/$nextBuild"
             val kind = if (majorUpdate) UpdateKind.MAJOR_ONE_UI else UpdateKind.SECURITY_PATCH
             val rec = FirmwareRecord(
                 id = UUID.randomUUID().toString(),
                 buildNumber = nextBuild,
                 fullVersion = fullVer,
-                androidVersion = "Android 17",
-                oneUiVersion = "One UI 9.1",
-                patchDate = "Patch Dec 5, 2026",
+                androidVersion = "Android 16",
+                oneUiVersion = "One UI 8.5",
+                patchDate = "Patch Dec 2026",
                 updateKind = kind,
                 detectedAtMillis = now,
                 isLatest = true
             )
 
             val updatedTarget = target.copy(
+                hasVerifiedBaseline = true,
                 status = UpdateStatus.NEW_UPDATE,
                 latestBuild = nextBuild,
                 fullVersion = fullVer,
-                androidVersion = "Android 17",
-                oneUiVersion = "One UI 9.1",
-                patchDate = "Patch Dec 5, 2026",
+                androidVersion = "Android 16",
+                oneUiVersion = "One UI 8.5",
+                patchDate = "Patch Dec 2026",
                 updateKind = kind,
                 detectedAtMillis = now,
                 lastCheckedAtMillis = now,
@@ -339,13 +415,13 @@ class FirmTrackViewModel(application: Application) : AndroidViewModel(applicatio
                 leadModel = target.modelCode,
                 leadCsc = target.csc,
                 extraDevicesCount = (list.count { it.isEnabled } - 1).coerceAtLeast(0),
-                summaryNote = "Captured $nextBuild"
+                summaryNote = "Simulated One UI 8.5 ($nextBuild)"
             )
             repository.saveHistory(listOf(session) + repository.getHistorySnapshot())
 
             NotificationHelper.showOtaAlert(getApplication(), updatedTarget, nextBuild)
             _celebrationTick.value += 1
-            postBanner("New OTA captured: $nextBuild")
+            postBanner("Simulated OTA: $nextBuild (One UI 8.5)")
         }
     }
 
@@ -361,7 +437,8 @@ class FirmTrackViewModel(application: Application) : AndroidViewModel(applicatio
         name: String,
         modelCode: String,
         csc: String,
-        category: DeviceCategory
+        category: DeviceCategory,
+        iconStyle: SamsungIconStyle
     ) {
         viewModelScope.launch {
             val cleanModel = modelCode.trim().uppercase()
@@ -370,55 +447,73 @@ class FirmTrackViewModel(application: Application) : AndroidViewModel(applicatio
             val list = repository.getDevicesSnapshot()
 
             if (existingId != null) {
+                var modelOrCscChanged = false
                 repository.saveDevices(
                     list.map { d ->
                         if (d.id == existingId) {
-                            d.copy(
-                                name = name.trim(),
-                                modelCode = cleanModel,
-                                csc = cleanCsc,
-                                category = category
-                            )
+                            modelOrCscChanged = !d.modelCode.equals(cleanModel, ignoreCase = true) ||
+                                !d.csc.equals(cleanCsc, ignoreCase = true)
+                            if (modelOrCscChanged) {
+                                // Reset stale firmware completely so old build never leaks to new model!
+                                d.copy(
+                                    name = name.trim(),
+                                    modelCode = cleanModel,
+                                    csc = cleanCsc,
+                                    category = category,
+                                    iconStyle = iconStyle,
+                                    isLocalDevice = false,
+                                    hasVerifiedBaseline = false,
+                                    installedBuild = "",
+                                    status = UpdateStatus.PENDING,
+                                    latestBuild = "",
+                                    fullVersion = "",
+                                    androidVersion = "",
+                                    oneUiVersion = "",
+                                    patchDate = "",
+                                    errorMessage = null,
+                                    newBadgeClearsAtMillis = null,
+                                    history = emptyList()
+                                )
+                            } else {
+                                d.copy(
+                                    name = name.trim(),
+                                    category = category,
+                                    iconStyle = iconStyle
+                                )
+                            }
                         } else d
                     }
                 )
-                postBanner("Device updated")
+                postBanner(if (modelOrCscChanged) "Updated & verifying FOTA baseline..." else "Device updated")
+                if (modelOrCscChanged) {
+                    scanSingleDevice(existingId)
+                }
             } else {
-                val basePrefix = cleanModel.removePrefix("SM-")
-                val initialBuild = "${basePrefix}XXU1AZK1"
-                val fullVer = "$initialBuild/${basePrefix}OXM1AZK1/$initialBuild"
+                val newId = UUID.randomUUID().toString()
                 val created = TrackedDevice(
-                    id = UUID.randomUUID().toString(),
+                    id = newId,
                     name = name.trim(),
                     modelCode = cleanModel,
                     csc = cleanCsc,
                     category = category,
+                    iconStyle = iconStyle,
+                    isLocalDevice = false,
                     isEnabled = true,
-                    status = UpdateStatus.UP_TO_DATE,
-                    latestBuild = initialBuild,
-                    fullVersion = fullVer,
-                    androidVersion = "Android 17",
-                    oneUiVersion = "One UI 9",
-                    patchDate = "Patch Nov 5, 2026",
-                    updateKind = UpdateKind.SECURITY_PATCH,
+                    hasVerifiedBaseline = false,
+                    installedBuild = "",
+                    status = UpdateStatus.PENDING,
+                    latestBuild = "",
+                    fullVersion = "",
+                    androidVersion = "",
+                    oneUiVersion = "",
+                    patchDate = "",
                     detectedAtMillis = now,
-                    lastCheckedAtMillis = now,
-                    history = listOf(
-                        FirmwareRecord(
-                            id = UUID.randomUUID().toString(),
-                            buildNumber = initialBuild,
-                            fullVersion = fullVer,
-                            androidVersion = "Android 17",
-                            oneUiVersion = "One UI 9",
-                            patchDate = "Patch Nov 5, 2026",
-                            updateKind = UpdateKind.SECURITY_PATCH,
-                            detectedAtMillis = now,
-                            isLatest = true
-                        )
-                    )
+                    lastCheckedAtMillis = 0L,
+                    history = emptyList()
                 )
                 repository.saveDevices(listOf(created) + list)
-                postBanner("$name added to tracker")
+                postBanner("$name added — checking Samsung FOTA...")
+                scanSingleDevice(newId)
             }
         }
     }
@@ -430,7 +525,15 @@ class FirmTrackViewModel(application: Application) : AndroidViewModel(applicatio
             if (_selectedDeviceId.value == deviceId) {
                 _selectedDeviceId.value = null
             }
-            postBanner("Device removed")
+            postBanner("Device deleted")
+        }
+    }
+
+    fun deleteAllDevices() {
+        viewModelScope.launch {
+            repository.saveDevices(emptyList())
+            _selectedDeviceId.value = null
+            postBanner("All devices removed")
         }
     }
 
@@ -489,7 +592,11 @@ class FirmTrackViewModel(application: Application) : AndroidViewModel(applicatio
     fun sendTestOtaNotification() {
         viewModelScope.launch {
             val device = repository.getDevicesSnapshot().firstOrNull() ?: return@launch
-            NotificationHelper.showOtaAlert(getApplication(), device, device.latestBuild)
+            NotificationHelper.showOtaAlert(
+                getApplication(),
+                device,
+                device.latestBuild.ifBlank { "${device.modelCode.removePrefix("SM-")}XXU8EZK1" }
+            )
             postBanner("Test OTA notification sent")
         }
     }
@@ -507,6 +614,10 @@ class FirmTrackViewModel(application: Application) : AndroidViewModel(applicatio
             val ok = repository.importFullBackupJson(json)
             postBanner(if (ok) "Backup restored successfully" else "Invalid backup JSON")
         }
+    }
+
+    fun notifyBuildCopied(build: String) {
+        postBanner("Copied $build")
     }
 
     companion object {

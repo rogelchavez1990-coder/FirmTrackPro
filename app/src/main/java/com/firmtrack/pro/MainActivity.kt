@@ -45,7 +45,10 @@ import com.firmtrack.pro.data.UpdateStatus
 import com.firmtrack.pro.ui.graphics.AuroraGpuBackground
 import com.firmtrack.pro.ui.graphics.FloatingGlassNavigationDock
 import com.firmtrack.pro.ui.graphics.OtaCelebrationParticles
+import com.firmtrack.pro.ui.graphics.RadarShockwaveOverlay
+import com.firmtrack.pro.ui.graphics.RadialQuickActionMenu
 import com.firmtrack.pro.ui.screens.DeviceDetailScreen
+import com.firmtrack.pro.ui.screens.DeviceDiagnosticsSheet
 import com.firmtrack.pro.ui.screens.DeviceEditorBottomSheet
 import com.firmtrack.pro.ui.screens.DevicesScreen
 import com.firmtrack.pro.ui.screens.HistoryScreen
@@ -87,12 +90,19 @@ private fun FirmTrackRoot(viewModel: FirmTrackViewModel) {
         ThemeMode.DARK, ThemeMode.OLED -> true
         ThemeMode.SYSTEM -> systemDark
     }
+
     var editingFromDetail by remember { mutableStateOf(false) }
+    var showRadialMenu by remember { mutableStateOf(false) }
+    var showDiagnosticsSheet by remember { mutableStateOf(false) }
 
     val selectedDevice = state.devices.find { it.id == state.selectedDeviceId }
 
-    BackHandler(enabled = selectedDevice != null) {
-        viewModel.closeDeviceDetail()
+    BackHandler(enabled = showRadialMenu || selectedDevice != null) {
+        if (showRadialMenu) {
+            showRadialMenu = false
+        } else {
+            viewModel.closeDeviceDetail()
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -108,8 +118,10 @@ private fun FirmTrackRoot(viewModel: FirmTrackViewModel) {
             AnimatedContent(
                 targetState = Pair(state.currentDestination, selectedDevice?.id),
                 transitionSpec = {
-                    (fadeIn(tween(260)) + scaleIn(initialScale = 0.96f, animationSpec = spring(stiffness = Spring.StiffnessMediumLow)))
-                        .togetherWith(fadeOut(tween(180)))
+                    (fadeIn(tween(260)) + scaleIn(
+                        initialScale = 0.96f,
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                    )).togetherWith(fadeOut(tween(180)))
                 },
                 label = "main_nav_transition"
             ) { (dest, detailId) ->
@@ -124,7 +136,8 @@ private fun FirmTrackRoot(viewModel: FirmTrackViewModel) {
                         onEdit = { editingFromDetail = true },
                         onDelete = { viewModel.deleteDevice(detailDevice.id) },
                         onRefresh = { viewModel.scanSingleDevice(detailDevice.id) },
-                        onCopiedBuild = { _ -> }
+                        onCopiedBuild = viewModel::notifyBuildCopied,
+                        onMarkUpToDate = { viewModel.markDeviceUpToDate(detailDevice.id) }
                     )
                 } else {
                     when (dest) {
@@ -138,13 +151,16 @@ private fun FirmTrackRoot(viewModel: FirmTrackViewModel) {
                             onFilterSelected = viewModel::setHomeFilter,
                             onRefresh = viewModel::scanAllEnabledDevices,
                             onOpenAutoScanSettings = { viewModel.selectDestination(AppDestination.SETTINGS) },
-                            onDeviceClick = viewModel::openDeviceDetail
+                            onDeviceClick = viewModel::openDeviceDetail,
+                            onOpenDiagnostics = { showDiagnosticsSheet = true }
                         )
 
                         AppDestination.DEVICES -> DevicesScreen(
                             devices = state.devices,
                             onToggleDevice = viewModel::toggleDeviceEnabled,
                             onDeviceClick = viewModel::openDeviceDetail,
+                            onDeleteDevice = viewModel::deleteDevice,
+                            onDeleteAllDevices = viewModel::deleteAllDevices,
                             onUpsertDevice = viewModel::upsertDevice
                         )
 
@@ -171,15 +187,22 @@ private fun FirmTrackRoot(viewModel: FirmTrackViewModel) {
             }
         }
 
+        // Radar shockwave + active laser sweep during FOTA scans
+        RadarShockwaveOverlay(
+            scanTriggerKey = state.scanWaveTick,
+            isScanning = state.isScanning,
+            modifier = Modifier.fillMaxSize()
+        )
+
         // Particle burst celebration when new OTA is captured
         OtaCelebrationParticles(
             triggerKey = state.celebrationTick,
             modifier = Modifier.fillMaxSize()
         )
 
-        // Floating Glassmorphic Bottom Navigation Dock (hidden smoothly on detail screen)
+        // Floating Glassmorphic Bottom Navigation Dock
         AnimatedVisibility(
-            visible = selectedDevice == null,
+            visible = selectedDevice == null && !showRadialMenu,
             enter = slideInVertically { it } + fadeIn(),
             exit = slideOutVertically { it } + fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter)
@@ -190,9 +213,20 @@ private fun FirmTrackRoot(viewModel: FirmTrackViewModel) {
                 isScanning = state.isScanning,
                 hapticsEnabled = state.settings.hapticFeedbackEnabled,
                 onSelect = viewModel::selectDestination,
-                onQuickScan = viewModel::scanAllEnabledDevices
+                onQuickScan = viewModel::scanAllEnabledDevices,
+                onOpenRadialMenu = { showRadialMenu = true }
             )
         }
+
+        // Magnetic Radial Quick-Command Menu (Long-Press Radar Orb)
+        RadialQuickActionMenu(
+            visible = showRadialMenu,
+            onDismiss = { showRadialMenu = false },
+            onTurboScan = viewModel::scanAllEnabledDevices,
+            onDetectThisPhone = { viewModel.detectAndTrackCurrentPhone() },
+            onOpenDiagnostics = { showDiagnosticsSheet = true },
+            onSimulateMajorOta = { viewModel.simulateLiveOtaCapture(true) }
+        )
 
         // Floating Top Status Pill Banner
         AnimatedVisibility(
@@ -224,10 +258,22 @@ private fun FirmTrackRoot(viewModel: FirmTrackViewModel) {
         DeviceEditorBottomSheet(
             initial = selectedDevice,
             onDismiss = { editingFromDetail = false },
-            onSave = { name, model, csc, cat ->
-                viewModel.upsertDevice(selectedDevice.id, name, model, csc, cat)
+            onDelete = {
+                viewModel.deleteDevice(selectedDevice.id)
+                editingFromDetail = false
+            },
+            onSave = { name, model, csc, cat, style ->
+                viewModel.upsertDevice(selectedDevice.id, name, model, csc, cat, style)
                 editingFromDetail = false
             }
+        )
+    }
+
+    if (showDiagnosticsSheet) {
+        DeviceDiagnosticsSheet(
+            shadersEnabled = state.settings.gpuShadersEnabled,
+            onDismiss = { showDiagnosticsSheet = false },
+            onTrackThisDevice = { diag -> viewModel.detectAndTrackCurrentPhone(diag) }
         )
     }
 }
